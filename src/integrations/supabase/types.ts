@@ -14,7 +14,75 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      cover_tasks: {
+        Row: {
+          audio_weight: number | null
+          callback_type: string | null
+          created_at: string
+          custom_mode: boolean | null
+          id: string
+          instrumental: boolean | null
+          message: string | null
+          model: string
+          negative_tags: string | null
+          prompt: string | null
+          status: string
+          style: string | null
+          style_weight: number | null
+          task_id: string
+          title: string | null
+          tracks: Json | null
+          updated_at: string
+          upload_url: string
+          vocal_gender: string | null
+          weirdness_constraint: number | null
+        }
+        Insert: {
+          audio_weight?: number | null
+          callback_type?: string | null
+          created_at?: string
+          custom_mode?: boolean | null
+          id?: string
+          instrumental?: boolean | null
+          message?: string | null
+          model?: string
+          negative_tags?: string | null
+          prompt?: string | null
+          status?: string
+          style?: string | null
+          style_weight?: number | null
+          task_id: string
+          title?: string | null
+          tracks?: Json | null
+          updated_at?: string
+          upload_url: string
+          vocal_gender?: string | null
+          weirdness_constraint?: number | null
+        }
+        Update: {
+          audio_weight?: number | null
+          callback_type?: string | null
+          created_at?: string
+          custom_mode?: boolean | null
+          id?: string
+          instrumental?: boolean | null
+          message?: string | null
+          model?: string
+          negative_tags?: string | null
+          prompt?: string | null
+          status?: string
+          style?: string | null
+          style_weight?: number | null
+          task_id?: string
+          title?: string | null
+          tracks?: Json | null
+          updated_at?: string
+          upload_url?: string
+          vocal_gender?: string | null
+          weirdness_constraint?: number | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
