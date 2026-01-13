@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { Music4, Wand2 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { initProtection } from "@/lib/protection";
+import { uploadAudioFile, generateCover, saveTask, subscribeToTask } from "@/lib/api";
 import FileUpload from "@/components/FileUpload";
 import GenerationForm, { GenerationSettings } from "@/components/GenerationForm";
 import TaskStatus from "@/components/TaskStatus";
@@ -25,6 +26,9 @@ interface Task {
   tracks?: Track[];
 }
 
+// Initialize protection on module load
+initProtection();
+
 const Index = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -36,44 +40,26 @@ const Index = () => {
   useEffect(() => {
     if (!currentTask?.task_id) return;
 
-    console.log("Setting up realtime subscription for task:", currentTask.task_id);
+    const unsubscribe = subscribeToTask(currentTask.task_id, (payload) => {
+      const newData = payload.new as Task;
+      setCurrentTask({
+        ...currentTask,
+        status: newData.status,
+        message: newData.message,
+        callback_type: newData.callback_type,
+        tracks: newData.tracks,
+      });
 
-    const channel = supabase
-      .channel(`task-${currentTask.task_id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "cover_tasks",
-          filter: `task_id=eq.${currentTask.task_id}`,
-        },
-        (payload) => {
-          console.log("Received realtime update:", payload);
-          const newData = payload.new as Task;
-          setCurrentTask({
-            ...currentTask,
-            status: newData.status,
-            message: newData.message,
-            callback_type: newData.callback_type,
-            tracks: newData.tracks,
-          });
+      if (newData.status === "complete") {
+        toast.success("🎵 Your music cover is ready!");
+        setIsGenerating(false);
+      } else if (newData.status === "error") {
+        toast.error(newData.message || "Generation failed");
+        setIsGenerating(false);
+      }
+    });
 
-          if (newData.status === "complete") {
-            toast.success("🎵 Your music cover is ready!");
-            setIsGenerating(false);
-          } else if (newData.status === "error") {
-            toast.error(newData.message || "Generation failed");
-            setIsGenerating(false);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      console.log("Cleaning up realtime subscription");
-      supabase.removeChannel(channel);
-    };
+    return unsubscribe;
   }, [currentTask?.task_id]);
 
   const handleFileSelect = (file: File) => {
@@ -93,35 +79,20 @@ const Index = () => {
 
     setIsUploading(true);
     try {
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      formData.append("uploadPath", "audio-covers");
-      formData.append("fileName", `${Date.now()}-${selectedFile.name}`);
-
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/upload-file`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
-          },
-          body: formData,
-        }
+      const result = await uploadAudioFile(
+        selectedFile,
+        "audio-covers",
+        `${Date.now()}-${selectedFile.name}`
       );
 
-      const result = await response.json();
-      console.log("Upload result:", result);
-
-      if (!result.success && !result.data?.downloadUrl) {
+      if (!result.success || !result.url) {
         throw new Error(result.error || "Upload failed");
       }
 
-      const url = result.data?.downloadUrl;
-      setUploadedUrl(url);
+      setUploadedUrl(result.url);
       toast.success("File uploaded successfully!");
-      return url;
+      return result.url;
     } catch (error) {
-      console.error("Upload error:", error);
       toast.error("Failed to upload file");
       return null;
     } finally {
@@ -144,71 +115,44 @@ const Index = () => {
         }
       }
 
-      // Get the callback URL
-      const callbackUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/cover-callback`;
+      // Call the generate function
+      const genResult = await generateCover({
+        uploadUrl: audioUrl,
+        prompt: settings.prompt,
+        customMode: settings.customMode,
+        instrumental: settings.instrumental,
+        model: settings.model,
+        style: settings.style || undefined,
+        title: settings.title || undefined,
+        negativeTags: settings.negativeTags || undefined,
+        vocalGender: settings.vocalGender || undefined,
+        styleWeight: settings.styleWeight,
+        weirdnessConstraint: settings.weirdnessConstraint,
+        audioWeight: settings.audioWeight,
+      });
 
-      console.log("Generating cover with settings:", settings);
-      console.log("Callback URL:", callbackUrl);
-
-      // Call the generate-cover function
-      const { data: generateResult, error: generateError } = await supabase.functions.invoke(
-        "generate-cover",
-        {
-          body: {
-            uploadUrl: audioUrl,
-            prompt: settings.prompt,
-            customMode: settings.customMode,
-            instrumental: settings.instrumental,
-            model: settings.model,
-            callBackUrl: callbackUrl,
-            style: settings.style || undefined,
-            title: settings.title || undefined,
-            negativeTags: settings.negativeTags || undefined,
-            vocalGender: settings.vocalGender || undefined,
-            styleWeight: settings.styleWeight,
-            weirdnessConstraint: settings.weirdnessConstraint,
-            audioWeight: settings.audioWeight,
-          },
-        }
-      );
-
-      if (generateError) {
-        throw generateError;
+      if (!genResult.success || !genResult.taskId) {
+        throw new Error(genResult.error || "Failed to start generation");
       }
 
-      console.log("Generate result:", generateResult);
-
-      if (!generateResult?.success || !generateResult?.data?.taskId) {
-        throw new Error(generateResult?.error || "Failed to start generation");
-      }
-
-      const taskId = generateResult.data.taskId;
+      const taskId = genResult.taskId;
 
       // Save task to database
-      const { data: savedTask, error: saveError } = await supabase
-        .from("cover_tasks")
-        .insert({
-          task_id: taskId,
-          upload_url: audioUrl,
-          prompt: settings.prompt,
-          custom_mode: settings.customMode,
-          instrumental: settings.instrumental,
-          model: settings.model,
-          style: settings.style || null,
-          title: settings.title || null,
-          negative_tags: settings.negativeTags || null,
-          vocal_gender: settings.vocalGender || null,
-          style_weight: settings.styleWeight,
-          weirdness_constraint: settings.weirdnessConstraint,
-          audio_weight: settings.audioWeight,
-          status: "processing",
-        })
-        .select()
-        .single();
-
-      if (saveError) {
-        console.error("Error saving task:", saveError);
-      }
+      const { data: savedTask } = await saveTask({
+        taskId,
+        uploadUrl: audioUrl,
+        prompt: settings.prompt,
+        customMode: settings.customMode,
+        instrumental: settings.instrumental,
+        model: settings.model,
+        style: settings.style || undefined,
+        title: settings.title || undefined,
+        negativeTags: settings.negativeTags || undefined,
+        vocalGender: settings.vocalGender || undefined,
+        styleWeight: settings.styleWeight,
+        weirdnessConstraint: settings.weirdnessConstraint,
+        audioWeight: settings.audioWeight,
+      });
 
       setCurrentTask({
         id: savedTask?.id || "",
@@ -218,7 +162,6 @@ const Index = () => {
 
       toast.success("Generation started! Please wait...");
     } catch (error) {
-      console.error("Generation error:", error);
       toast.error(error instanceof Error ? error.message : "Failed to generate cover");
       setIsGenerating(false);
     }
